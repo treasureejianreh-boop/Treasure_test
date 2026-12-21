@@ -149,6 +149,16 @@ void usercontrol() {
       // correction sign is chosen to steer it back toward the target heading.
       headingCorrection =
           clampHeadingCorrection(HEADING_CORRECTION_KP * headingError);
+
+      // Keep heading hold weaker than the forward command so it cannot reverse
+      // either side when the driver is moving slowly.
+      const double correctionLimit =
+          (forward > 0 ? forward : -forward) / 2.0;
+      if (headingCorrection > correctionLimit) {
+        headingCorrection = correctionLimit;
+      } else if (headingCorrection < -correctionLimit) {
+        headingCorrection = -correctionLimit;
+      }
     }
 
     // In split arcade, forward and turn are combined to calculate each side.
