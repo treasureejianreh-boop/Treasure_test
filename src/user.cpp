@@ -25,15 +25,6 @@ namespace {
 // centered. VEX stick positions are measured on a scale from -100 to 100.
 constexpr int STICK_DEADZONE = 5;
 
-// While driving straight, this value controls how strongly the inertial sensor
-// resists drifting away from the selected heading. The correction is intentionally
-// proportional and modest so it cannot make normal controller input feel jerky.
-constexpr double HEADING_CORRECTION_KP = 0.35;
-
-// Limit the correction so a temporary sensor or heading error cannot create a
-// sudden full-power left/right difference in the drivetrain.
-constexpr int MAX_HEADING_CORRECTION = 12;
-
 // Convert stick input to zero when it is inside the deadzone. Inputs outside
 // the deadzone are returned unchanged so all larger stick movements are preserved.
 int applyDeadzone(int value) {
@@ -64,54 +55,15 @@ int clampMotorPercent(int value) {
   // Valid values can be sent directly to the motor without any adjustment.
   return value;
 }
-
-
-double normalizeHeadingError(double error) {
-  while (error > 180.0) {
-    error -= 360.0;
-  }
-  while (error < -180.0) {
-    error += 360.0;
-  }
-  return error;
-}
-
-// Clamp a floating-point heading correction to the same small range used by the
-// drivetrain's stability limit, while preserving its direction.
-double clampHeadingCorrection(double value) {
-  if (value > MAX_HEADING_CORRECTION) {
-    return MAX_HEADING_CORRECTION;
-  }
-  if (value < -MAX_HEADING_CORRECTION) {
-    return -MAX_HEADING_CORRECTION;
-  }
-  return value;
-}
 }  // namespace
 
 // This function runs continuously during the competition's driver-control period.
 // It reads the paired controller sticks, translates their inputs into left and
 // right motor speeds, sends those speeds to the drivetrain, and repeats.
 void usercontrol() {
-  // Calibrating the inertial sensor makes it collect a stable baseline for
-  // acceleration and rotation measurements. The robot must remain still while
-  // isCalibrating() returns true.
-  Inertial.calibrate();
-  while (Inertial.isCalibrating()) {
-    wait(20, msec);
-  }
-
-  // Use zero degrees as the driver-control starting heading. resetHeading also
-  // sets the related heading/rotation state to a known baseline for this phase.
-  Inertial.resetHeading();
-
-  // This variable retains the heading to preserve only when the driver is moving
-  // forward or backward without manual steering input.
-  double straightHeading = 0.0;
-
-  // This flag prevents a stale heading from being reused when the driver first
-  // stops steering and starts moving straight again.
-  bool straightHeadingLocked = false;
+  LeftFront.setStopping(brakeType::coast);
+  LeftMiddle.setStopping(brakeType::coast);
+  LeftBack.setStopping(brakeType::coast);
 
   // A user-control loop must run until the competition period ends or the robot
   // is disabled. The VEX framework calls this function and terminates execution
@@ -122,53 +74,12 @@ void usercontrol() {
     const int forward = applyDeadzone(Controller1.Axis3.position(percent));
     const int turn = applyDeadzone(Controller1.Axis1.position(percent));
 
-    // A manual turn disables straight-heading assistance. The next time the
-    // driver releases the turn stick while still moving, heading correction will
-    // capture a fresh target heading instead of trying to return to an old turn.
-    if (turn != 0) {
-      straightHeadingLocked = false;
-    }
-
-    // Capture the current heading before applying correction. This block runs only
-    // for forward/reverse travel with no manual turn command, making the feature
-    // behave like light straight-line assistance rather than an autonomous steering
-    // controller.
-    double headingCorrection = 0.0;
-    if (forward != 0 && turn == 0) {
-      if (!straightHeadingLocked) {
-        straightHeading = Inertial.heading(degrees);
-        straightHeadingLocked = true;
-      }
-
-      // heading() is in degrees and increases clockwise in this VEX API. The
-      // shortest signed difference tells us whether the robot drifted left or right.
-      const double headingError =
-          normalizeHeadingError(straightHeading - Inertial.heading(degrees));
-
-      // A positive error means the robot is clockwise of the target, so the
-      // correction sign is chosen to steer it back toward the target heading.
-      headingCorrection =
-          clampHeadingCorrection(HEADING_CORRECTION_KP * headingError);
-
-      // Keep heading hold weaker than the forward command so it cannot reverse
-      // either side when the driver is moving slowly.
-      const double correctionLimit =
-          (forward > 0 ? forward : -forward) / 2.0;
-      if (headingCorrection > correctionLimit) {
-        headingCorrection = correctionLimit;
-      } else if (headingCorrection < -correctionLimit) {
-        headingCorrection = -correctionLimit;
-      }
-    }
-
     // In split arcade, forward and turn are combined to calculate each side.
     // Adding turn to forward increases the left side and subtracting turn from
     // forward decreases the right side, producing a right turn. clamping ensures
     // that each final command remains within the legal motor percentage range.
-    const int leftSpeed =
-        clampMotorPercent(forward + turn + static_cast<int>(headingCorrection));
-    const int rightSpeed =
-        clampMotorPercent(forward - turn - static_cast<int>(headingCorrection));
+    const int leftSpeed = clampMotorPercent(forward + turn);
+    const int rightSpeed = clampMotorPercent(forward - turn);
 
     // Send the calculated left-side speed to the left drivetrain motor or motor group.
     // fwd is used as the base direction, and leftSpeed supplies the signed magnitude;
